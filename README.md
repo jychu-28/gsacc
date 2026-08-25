@@ -1,41 +1,63 @@
 # gsacc — Genomic Selection Accuracy
 
-基于 HIBLUP 的基因组选择（GBLUP）交叉验证预测准确性评估工具。对一组性状 × 一组 GRM（基因组关系矩阵）组合，执行重复 K 折交叉验证，以测试集 GEBV 与观测表型的 Pearson 相关系数作为预测准确性。
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Python 3.8+](https://img.shields.io/badge/python-3.8+-blue.svg)](pyproject.toml)
 
-支持**多随机效应模型**：`--xrm` 传入多个 GRM 时，HIBLUP 拟合 `y = mu + g1 + g2 + ... + e`（每个随机效应各自一个 GRM），GEBV = 各随机效应效应值之和——即 SNP + INDEL (+ SV) 多变异集联合预测。
+[English](README.md) | [中文](README.zh-CN.md)
 
-## 安装
+A command-line tool for evaluating genomic selection accuracy via
+cross-validated GBLUP with [HIBLUP](https://www.hiblup.com). For every
+(trait × GRM-set) combination it runs repeated K-fold cross-validation and
+reports the prediction accuracy as the Pearson correlation between GEBVs
+and observed phenotypes in the test set.
+
+**Multi-random-effect models are supported**: pass several GRMs to `--xrm`
+and HIBLUP fits `y = mu + g1 + g2 + ... + e`, where each random effect has
+its own genomic relationship matrix; the GEBV is the sum of all random
+effects — i.e. joint prediction from SNP + INDEL (+ SV) variant sets.
+
+## Installation
 
 ```bash
+git clone https://github.com/jychu-28/gsacc.git
 cd gsacc
-pip install .            # 或开发模式: pip install -e .
+pip install .            # or for development: pip install -e .
 ```
 
-依赖：Python ≥ 3.8、numpy、pandas、matplotlib。
-**外部依赖**：[HIBLUP](https://www.hiblup.com)（≥1.6）。定位顺序：`--bin` 参数 → `$GSACC_HIBLUP` → `$HIBLUP` → `PATH`。
+Dependencies: Python ≥ 3.8, numpy, pandas, matplotlib.
+**External requirement**: [HIBLUP](https://www.hiblup.com) (≥ 1.6). It is
+located via (in order): the `--bin` flag, `$GSACC_HIBLUP`, `$HIBLUP`,
+or `PATH`.
 
 ```bash
-export GSACC_HIBLUP=/home/jychu/soft/bin/hiblup   # 一次性配置
+export GSACC_HIBLUP=/path/to/hiblup   # set once
 ```
 
-## 流程总览
+## Pipeline overview
 
 ```
 prep-pheno ──► make-grm ──► cv ──► summarize ──► plot
-(表型OLS校正)   (构建GRM)   (K折CV)   (汇总表格)    (箱线图)
+(OLS-correct     (build       (K-fold  (summary       (boxplot +
+ phenotypes)      GRMs)        CV)      tables)        scatter)
 ```
 
-所有命令的输入输出布局默认在 `./gsacc_out/` 下，可用 `--out` 改变。
+All commands write under `./gsacc_out/` by default; change with `--out`.
 
 ---
 
-## 1. gsacc prep-pheno — 表型固定效应校正
+## 1. `gsacc prep-pheno` — correct phenotypes for fixed effects
 
-**输入**：每个性状一个制表符分隔文件（带表头，每行一个体）。必需列：ID 列、性状值列；协变量列由 `--dcovar`（离散）/`--qcovar`（连续）指定列名。含缺失值的行被剔除（计数会打印）。
+**Input**: one tab-delimited file per trait (header row, one row per
+individual). Required columns: the ID column and the trait column;
+covariate columns are named via `--dcovar` (discrete) / `--qcovar`
+(continuous). Rows with missing values are dropped (count is reported).
 
-**模型**：`trait ~ 1 + dummy(离散协变量, drop_first) + 连续协变量`；方差≈0 的设计列被删除；`corrected = 残差 + 总平均`。
+**Model**: `trait ~ 1 + dummy(discrete covariates, drop_first) + continuous
+covariates`; design columns with (near-)zero variance are dropped;
+`corrected = residual + grand mean`.
 
-**输出**：`<out>/<性状名>.txt`，两列 `ID<TAB>corrected`，6 位小数。性状名 = 输入文件名去扩展名。
+**Output**: `<out>/<trait>.txt`, two columns `ID<TAB>corrected`, 6 decimals.
+The trait name is the input filename without extension.
 
 ```bash
 gsacc prep-pheno \
@@ -46,39 +68,51 @@ gsacc prep-pheno \
   --out gsacc_out/pheno
 ```
 
-## 2. gsacc make-grm — 构建基因组关系矩阵
+## 2. `gsacc make-grm` — build genomic relationship matrices
 
-**输入**：PLINK 二进制文件集（`.bed/.bim/.fam`），格式 `[NAME=]前缀`，可重复。`NAME` 默认取前缀的 basename，之后作为 GRM 的 stem 被 `cv --xrm` 引用。
+**Input**: PLINK binary filesets (`.bed/.bim/.fam`), passed as
+`[NAME=]prefix` (repeatable). `NAME` defaults to the basename of the prefix
+and becomes the GRM stem later referenced by `cv --xrm`.
 
-**执行**：`hiblup --make-xrm --code-method 1 --bfile <前缀> --thread N --step 10000 --out <out>/<NAME>.GRM`
+**Command run**: `hiblup --make-xrm --code-method 1 --bfile <prefix>
+--thread N --step 10000 --out <out-dir>/<NAME>.GRM`
 
-**输出**：`<out-dir>/<NAME>.GRM.GA.bin` + `.GA.id` + `.GRM.log` 三件套。
+**Output**: the triplet `<out-dir>/<NAME>.GRM.GA.bin`, `.GA.id`, `.GRM.log`.
 
 ```bash
 gsacc make-grm \
-  --bfile vg_snp=genotype/vg_pig667.glnexus.snp.chr1_18X \
-          vg_indel=genotype/vg_pig667.glnexus.indel.chr1_18X.XY \
-          vg_sv=genotype/vg_pig667.sv.chr1_18X.XY \
+  --bfile vg_snp=geno/vg.snp.chr1 \
+          vg_indel=geno/vg.indel.chr1 \
+          vg_sv=geno/vg.sv.chr1 \
   --threads 10 \
   --out-dir gsacc_out/grm
 ```
 
-## 3. gsacc cv — 交叉验证 GBLUP（核心）
+## 3. `gsacc cv` — cross-validated GBLUP accuracy (core)
 
-**输入**：
-- `--pheno`/`--pheno-dir`：prep-pheno 输出的两列表型文件
-- `--grm-dir` + `--xrm`：GRM 所在目录 + GRM stem。**每个 `--xrm` 是一个模型**，逗号分隔多个 stem 即多随机效应模型
+**Input**:
+- `--pheno` / `--pheno-dir`: the 2-column corrected phenotype files from
+  `prep-pheno`
+- `--grm-dir` + `--xrm`: the GRM directory and GRM stems. **Each `--xrm`
+  occurrence is one model**; a comma-separated stem list denotes a
+  multi-random-effect model.
 
-**逻辑**：每个重复 `rep` 用种子 `seed_base + rep` 随机划分 K 折；每折把测试集表型置 NA，HIBLUP 拟合模型；`GEBV = .rand 中全部随机效应列之和`；该折准确性 = 测试集 GEBV 与观测值的 Pearson r。共 `n_rep × n_fold` 个 r。
+**Logic**: each repetition `rep` assigns folds with seed `seed_base + rep`;
+in each fold the test phenotypes are masked to NA and HIBLUP fits the
+model; `GEBV = sum of all random-effect columns in .rand`; the fold
+accuracy is the Pearson r between GEBV and observed phenotype over test
+individuals only. This yields `n_rep × n_fold` correlations per cell.
 
-**输出**：每 cell 一个目录 `<out>/<性状>/<GRM组合名>/`（组合名 = stem 用 `-` 连接）：
-| 文件 | 内容 |
+**Output**: one directory per cell, `<out>/<trait>/<xrmset>/` (xrmset =
+stems joined with `-`):
+
+| File | Content |
 |---|---|
-| `all_correlations.txt` | `file<TAB>r`，每折一行（repN_foldK） |
+| `all_correlations.txt` | `file<TAB>r`, one row per fold (`repN_foldK`) |
 | `mean_accuracy.txt` | trait / xrmset / n_rep / n_fold / n_valid / mean_r / sd / se |
-| `pheno_repN_foldK.txt` | 每折的掩蔽表型文件 |
-| `repN/foldK.*` | HIBLUP 原始输出（.rand/.beta/.vars 等） |
-| `cell.log` | 每条 hiblup 命令行与返回码（溯源） |
+| `pheno_repN_foldK.txt` | the masked phenotype file per fold |
+| `repN/foldK.*` | raw HIBLUP outputs (.rand / .beta / .vars ...) |
+| `cell.log` | every hiblup command line + return code (provenance) |
 
 ```bash
 gsacc cv \
@@ -91,28 +125,34 @@ gsacc cv \
   --out gsacc_out/cv
 ```
 
-`--jobs` 个 cell 并行，每个 cell 内部 hiblup 用 `--threads` 线程（总 CPU ≈ jobs × threads）。`--resume` 复用已有的 `.rand` 只补缺失折；`--force` 清空重跑。
+`--jobs` cells run in parallel, each calling hiblup with `--threads`
+(total CPU ≈ jobs × threads). `--resume` reuses existing `.rand` files and
+only re-fits missing folds; `--force` wipes and reruns a cell.
 
-## 4. gsacc summarize — 汇总
+## 4. `gsacc summarize` — summary tables
 
-**输入**：一个或多个 `--cv-dir`（cv 输出目录；通配符也匹配旧脚本的 `all_50_correlations.txt`）；可选数据集元数据 TSV。
+**Input**: one or more `--cv-dir` values (cv output directories; the glob
+also matches the legacy filename `all_50_correlations.txt` from earlier
+ad-hoc scripts); optional dataset metadata TSV.
 
-**输出**：
-| 文件 | 内容 |
+**Output**:
+
+| File | Content |
 |---|---|
-| `<prefix>_long.tsv` | trait / dataset / ds_type / var_type / r（每折一行） |
-| `<prefix>_summary.tsv` | 每性状×数据集的 mean / median / std / se / min / max / count / `mean ± SE` / `mean ± SD` |
-| `<prefix>_mean_se_table.tsv` | 宽表：性状 × 数据集，单元格 `0.475 ± 0.015` |
+| `<prefix>_long.tsv` | trait / dataset / ds_type / var_type / r (one row per fold) |
+| `<prefix>_summary.tsv` | per trait × dataset: mean / median / std / se / min / max / count / `mean ± SE` / `mean ± SD` |
+| `<prefix>_mean_se_table.tsv` | wide table, traits × datasets, cells like `0.475 ± 0.015` |
 
 ```bash
 gsacc summarize --cv-dir gsacc_out/cv --datasets datasets.tsv --out gsacc_out/summary
 ```
 
-## 5. gsacc plot — 绘图
+## 5. `gsacc plot` — figures
 
-**输入**：summarize 的 long 表 + 可选元数据 TSV。
+**Input**: the long table from `summarize` + optional metadata TSV.
 
-**输出**：每性状一个 panel 的箱线图+散点网格（PNG 300 dpi + SVG）。颜色按 `ds_type`、标记按 `var_type`。
+**Output**: a boxplot + jittered-scatter grid with one panel per trait
+(PNG at 300 dpi + SVG). Colors follow `ds_type`, markers follow `var_type`.
 
 ```bash
 gsacc plot --long gsacc_out/summary/gs_long.tsv --datasets datasets.tsv --out gsacc_out/plots
@@ -120,9 +160,11 @@ gsacc plot --long gsacc_out/summary/gs_long.tsv --datasets datasets.tsv --out gs
 
 ---
 
-## 数据集元数据 TSV（可选）
+## Dataset metadata TSV (optional)
 
-供 summarize/plot 使用；只有 `dataset` 列必填（须与 cv 的 GRM 组合名一致），其余列缺省时自动分配。
+Used by `summarize` / `plot`; only the `dataset` column is required (it must
+match the xrmset label produced by `cv`), all other columns fall back to
+automatic defaults.
 
 ```
 #dataset	ds_type	var_type	label	color	marker	order
@@ -130,42 +172,31 @@ bwa_snp	bwa	SNP	bwa SNP	#52B4CD	o	1
 vg_snp-vg_indel-vg_sv	vg	SNP+INDEL+SV	vg SNP+INDEL+SV	#159C84	v	8
 ```
 
-- `ds_type` → 颜色分组；`var_type` → 散点标记；`label` → 图例文字；`order` → panel 内 x 位置与图例顺序
+- `ds_type` → color grouping; `var_type` → scatter marker; `label` → legend
+  text; `order` → x-position within a panel and legend order
 
-完整示例见 `examples/datasets.tsv`。
+A complete example matching an 8-model study (5 single-GRM + 3 multi-GRM)
+is provided in [`examples/datasets.tsv`](examples/datasets.tsv).
 
-## 可复现性
+## Reproducibility
 
-默认参数（`--n-rep 10 --n-fold 5 --seed-base 100`）与发表分析一致：折种子 = `seed_base + rep`，同参数重跑得到相同折划分。HIBLUP 多线程浮点求和顺序可能使第 6 位有效数字有 ±1 波动，属正常现象（已验证：相同输入连续两次运行与 gsacc 输出一致）。
+Default parameters (`--n-rep 10 --n-fold 5 --seed-base 100`) match the
+reference analysis: the fold seed is `seed_base + rep`, so reruns with the
+same parameters reproduce identical fold assignments. HIBLUP's
+multi-threaded floating-point summation order may cause ±1 wobble in the
+6th significant digit of `.rand` values across runs; this is expected
+(verified: gsacc output is byte-identical to a direct hiblup invocation
+with the same input in the same session).
 
-## 完整示例
+## Citation
 
-```bash
-export GSACC_HIBLUP=/home/jychu/soft/bin/hiblup
+If you use gsacc in a publication, please cite
+[HIBLUP](https://www.hiblup.com) (the underlying mixed-model engine) and
+link to this repository:
 
-# 1. 表型校正（23 代谢物）
-gsacc prep-pheno --pheno-dir raw_phe/ \
-  --dcovar strain,stage,parity,born_season --qcovar age,pc1,pc2,pc3,pc4,pc5 \
-  --out gsacc_out/pheno
+> jychu-28. *gsacc: genomic selection accuracy via cross-validated GBLUP.*
+> https://github.com/jychu-28/gsacc
 
-# 2. GRM（5 个变异集）
-gsacc make-grm --bfile bwa_snp=bwa/snp.chr1_18X bwa_indel=bwa/indel.chr1_18X.XY \
-               vg_snp=vg/snp.chr1_18X vg_indel=vg/indel.chr1_18X.XY vg_sv=vg/sv.chr1_18X.XY \
-  --threads 10 --out-dir gsacc_out/grm
+## License
 
-# 3. CV：23 性状 × 8 模型（5 单 GRM + 3 多 GRM）
-gsacc cv --pheno-dir gsacc_out/pheno --grm-dir gsacc_out/grm \
-  --xrm bwa_snp --xrm bwa_indel --xrm vg_snp --xrm vg_indel --xrm vg_sv \
-  --xrm bwa_snp,bwa_indel --xrm vg_snp,vg_indel --xrm vg_snp,vg_indel,vg_sv \
-  --jobs 10 --threads 4 --out gsacc_out/cv
-
-# 4-5. 汇总 + 绘图
-gsacc summarize --cv-dir gsacc_out/cv --datasets examples/datasets.tsv --out gsacc_out/summary
-gsacc plot --long gsacc_out/summary/gs_long.tsv --datasets examples/datasets.tsv --out gsacc_out/plots
-```
-
-## 与原始脚本的区别
-
-- 结果文件命名：`all_correlations.txt`（原 `all_50_correlations.txt`）；`mean_accuracy.txt` 键 `trait`/`xrmset`（原 `metabolite`/`combo`）。summarize 的通配符两者都读，旧目录无需改动即可汇总。
-- 并行从 SLURM array 改为本地 `multiprocessing`（`--jobs`）。
-- 已回归验证：gsacc 重跑 `(AA389, vg_snp)` 与 `(AA389, vg_snp+vg_indel+vg_sv)` 的 mean_r 与原始结果一致（0.469412 / 0.478316）；对全研究旧目录 summarize 得到的宽表与已发表表格 23 个性状 max|diff| = 0。
+[MIT](LICENSE)
