@@ -1,0 +1,9 @@
+#dataset	ds_type	var_type	label	color	marker	order
+bwa_snp	bwa	SNP	bwa SNP	#52B4CD	o	1
+bwa_indel	bwa	INDEL	bwa INDEL	#52B4CD	s	2
+bwa_snp-bwa_indel	bwa	SNP+INDEL	bwa SNP+INDEL	#52B4CD	^	3
+vg_snp	vg	SNP	vg SNP	#159C84	o	4
+vg_indel	vg	INDEL	vg INDEL	#159C84	s	5
+vg_sv	vg	SV	vg SV	#159C84	D	6
+vg_snp-vg_indel	vg	SNP+INDEL	vg SNP+INDEL	#159C84	^	7
+vg_snp-vg_indel-vg_sv	vg	SNP+INDEL+SV	vg SNP+INDEL+SV	#159C84	v	8

@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gsacc"
+version = "0.1.0"
+description = "Genomic selection accuracy: K-fold cross-validation GBLUP with HIBLUP (single or multiple random-effect GRMs), with phenotype pre-correction, GRM construction, summary and plotting"
+readme = "README.md"
+requires-python = ">=3.8"
+license = { text = "MIT" }
+authors = [{ name = "jychu" }]
+dependencies = [
+    "numpy",
+    "pandas",
+    "matplotlib",
+]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[project.scripts]
+gsacc = "gsacc.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
